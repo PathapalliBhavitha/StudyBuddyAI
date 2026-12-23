@@ -74,8 +74,7 @@ StudyBuddyAI/
 
 1. Obtain a Gemini API key from [Google AI Studio](https://aistudio.google.com/).
 2. Create or update the `.env` file in the root directory of the project:
-   ```env
-   GEMINI_API_KEY=your_actual_gemini_api_key_here
+
    ```
 
 ---
