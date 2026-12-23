@@ -1,7 +1,7 @@
+import base64
+import time
 
 import streamlit as st
-import streamlit.components.v1 as components
-import time
 
 from src.education_filter import check_education_question
 from src.chatbot import get_ai_response, get_diagram_response
@@ -10,977 +10,427 @@ from src.video_recommender import get_youtube_link
 from src.practice_generator import get_quiz_questions
 
 
-# ==========================================
-# PAGE SETTINGS
-# ==========================================
-
-st.set_page_config(
-    page_title="StudyBuddy AI",
-    page_icon="📚",
-    layout="wide"
-)
+st.set_page_config(page_title="StudyBuddy AI", page_icon="📘", layout="wide")
 
 
-# ==========================================
-# GEMINI RETRY FUNCTION
-# ==========================================
-
+# ------------------------------------------------------------------ helpers
 def generate_with_retry(function, question, max_attempts=3):
-
+    """Call Gemini, retrying temporary 503 / UNAVAILABLE errors."""
     for attempt in range(max_attempts):
-
         try:
             return function(question)
-
         except Exception as error:
-
-            error_message = str(error)
-
-            temporary_error = (
-                "503" in error_message
-                or "UNAVAILABLE" in error_message
-            )
-
-            if temporary_error and attempt < max_attempts - 1:
-
-                wait_time = 2 * (attempt + 1)
-
-                time.sleep(wait_time)
-
+            message = str(error)
+            temporary = "503" in message or "UNAVAILABLE" in message
+            if temporary and attempt < max_attempts - 1:
+                time.sleep(2 * (attempt + 1))
             else:
                 raise
 
 
-# ==========================================
-# CINEMATIC WEBSITE DESIGN
-# ==========================================
+def is_quota_error(message):
+    return "429" in message or "RESOURCE_EXHAUSTED" in message
 
-st.markdown("""
+
+def is_busy_error(message):
+    return "503" in message or "UNAVAILABLE" in message
+
+
+def select_topic(topic):
+    prompt = f"Explain {topic} in detail"
+    st.session_state.question = prompt
+    st.session_state.question_input = prompt
+    st.session_state.quiz_topic_input_box = prompt
+
+
+def clear_quiz_choices():
+    for key in [k for k in st.session_state if str(k).startswith("q_radio_")]:
+        del st.session_state[key]
+
+
+def retake_quiz():
+    st.session_state.quiz_questions = None
+    st.session_state.quiz_submitted = False
+    st.session_state.user_answers = {}
+    clear_quiz_choices()
+
+
+def section(title, text, anchor=""):
+    anchor_id = f'id="{anchor}"' if anchor else ""
+    st.html(f'<div class="section" {anchor_id}><h2>{title}</h2><p>{text}</p></div>')
+
+
+# ------------------------------------------------------------------ state
+defaults = {
+    "question": "",
+    "lesson_question": "",
+    "lesson_answer": None,
+    "lesson_diagram": None,
+    "quiz_questions": None,
+    "quiz_submitted": False,
+    "user_answers": {},
+    "quiz_topic": "",
+}
+for name, value in defaults.items():
+    st.session_state.setdefault(name, value)
+st.session_state.setdefault("question_input", st.session_state.question)
+st.session_state.setdefault("quiz_topic_input_box", st.session_state.question)
+
+
+# ------------------------------------------------------------------ styles
+st.html("""
 <style>
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap');
 
 .stApp {
-    background: linear-gradient(
-        -45deg,
-        #080d1d,
-        #17132e,
-        #171d38,
-        #101827
-    );
-
-    background-size: 400% 400%;
-    animation: backgroundMove 18s ease infinite;
-    color: white;
+    background: radial-gradient(1000px 520px at 85% 0%, #17325c 0%, transparent 65%), #0b1426;
+    color: #e8eefb;
 }
-
-@keyframes backgroundMove {
-    0% { background-position: 0% 50%; }
-    50% { background-position: 100% 50%; }
-    100% { background-position: 0% 50%; }
+.stApp, .stApp p, .stApp li, .stApp label, .stApp input, .stApp textarea,
+.stApp button, .stApp h1, .stApp h2, .stApp h3, .stApp h4 {
+    font-family: 'Manrope', 'Segoe UI', sans-serif;
 }
+.stApp h1, .stApp h2, .stApp h3, .stApp h4 { color: #f5f8ff; }
+.stApp [data-testid="stMarkdownContainer"] p,
+.stApp [data-testid="stMarkdownContainer"] li,
+.stApp [data-testid="stWidgetLabel"] p { color: #dbe4f7; }
+header[data-testid="stHeader"] { background: transparent; }
+.block-container { max-width: 1140px; padding: 3.5rem 1.5rem 2rem; }
+html { scroll-behavior: smooth; }
+#home, #learn, #practice, #about { scroll-margin-top: 4rem; }
 
-header[data-testid="stHeader"] {
-    background: transparent;
+.nav {
+    display: flex; justify-content: space-between; align-items: center;
+    flex-wrap: wrap; gap: 12px; padding: 14px 20px; border-radius: 16px;
+    background: rgba(255,255,255,.04); border: 1px solid rgba(160,190,255,.14);
+    backdrop-filter: blur(12px);
 }
-
-.block-container {
-    max-width: 1200px;
-    padding-top: 2rem;
-    padding-bottom: 3rem;
+.logo { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; }
+.mark {
+    width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
+    background: linear-gradient(135deg, #7fb2ff, #3d6fd9); color: #07101f; font-size: 14px;
 }
-
-h1, h2, h3 {
-    color: white !important;
+.nav-links { display: flex; gap: 6px; flex-wrap: wrap; }
+.stApp .nav-links a {
+    color: #b9c8e6; text-decoration: none; padding: 7px 13px;
+    border-radius: 8px; font-size: 14px; font-weight: 600;
 }
+.stApp .nav-links a:hover { background: rgba(127,178,255,.12); color: #fff; }
 
-
-/* Glowing background */
-
-.stApp::before,
-.stApp::after {
-    content: "";
-    position: fixed;
-    width: 220px;
-    height: 220px;
-    border-radius: 50%;
-    filter: blur(65px);
-    pointer-events: none;
-    z-index: 0;
-    animation: glowMove 10s ease-in-out infinite alternate;
+.hero {
+    display: grid; grid-template-columns: 1.15fr .85fr; gap: 48px;
+    align-items: center; padding: 56px 0 40px;
 }
-
-.stApp::before {
-    top: 10%;
-    left: 2%;
-    background: rgba(139, 92, 246, 0.15);
+.stApp .hero h1 {
+    font-size: clamp(34px, 5vw, 56px); line-height: 1.1;
+    letter-spacing: -.03em; font-weight: 800; margin: 0 0 16px; padding: 0;
 }
-
-.stApp::after {
-    bottom: 5%;
-    right: 2%;
-    background: rgba(59, 130, 246, 0.15);
+.hero .sub { font-size: 19px; color: #9fc3ff; margin: 0 0 12px; font-weight: 600; }
+.hero .desc { color: #aebcd9; line-height: 1.75; max-width: 520px; margin: 0 0 26px; }
+.stApp .cta {
+    display: inline-block; background: #7fb2ff; color: #07101f; font-weight: 800;
+    padding: 13px 24px; border-radius: 11px; text-decoration: none;
 }
-
-@keyframes glowMove {
-    from {
-        transform: translate(0, 0);
-    }
-
-    to {
-        transform: translate(40px, -35px);
-    }
+.stApp .cta:hover { background: #a6caff; }
+.visual {
+    padding: 14px; border-radius: 22px; background: rgba(255,255,255,.045);
+    border: 1px solid rgba(160,190,255,.16); box-shadow: 0 24px 50px rgba(0,0,0,.3);
 }
+.visual img { width: 100%; display: block; }
 
+.section { padding: 34px 0 6px; }
+.stApp .section h2 { font-size: 27px; letter-spacing: -.02em; margin: 0; padding: 0; }
+.section p { color: #9fadca; margin: 6px 0 0; }
+.stApp .section.score p { color: #ffd479; font-weight: 600; }
 
-/* Hero section */
-
-.hero-section {
-    text-align: center;
-    padding: 20px 10px 30px;
-    animation: fadeUp 1.2s ease;
+.features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.feature {
+    padding: 24px; border-radius: 16px; background: #111e37;
+    border: 1px solid #203457; box-shadow: 0 10px 24px rgba(0,0,0,.18);
+    transition: border-color .2s, transform .2s;
 }
+.feature:hover { border-color: #5e8fe0; transform: translateY(-3px); }
+.stApp .feature h3 { font-size: 19px; margin: 0 0 8px; padding: 0; color: #9fc3ff; }
+.feature p { color: #b4c1dc; margin: 0; line-height: 1.65; font-size: 14px; }
 
-.hero-book {
-    font-size: 78px;
-    display: inline-block;
-    animation: bookFloat 3s ease-in-out infinite;
-    filter: drop-shadow(
-        0 0 20px rgba(167, 139, 250, 0.6)
-    );
+.st-key-topics button { min-height: 74px; }
+.stButton button, .stFormSubmitButton button, .stLinkButton a {
+    min-height: 46px; border-radius: 11px; font-weight: 700;
+    background: #152642; color: #eaf1ff !important; border: 1px solid #2c4873;
+    transition: background .2s, border-color .2s;
 }
-
-@keyframes bookFloat {
-    0%, 100% {
-        transform: translateY(0) rotate(-5deg);
-    }
-
-    50% {
-        transform: translateY(-18px) rotate(5deg);
-    }
+.stButton button:hover, .stFormSubmitButton button:hover, .stLinkButton a:hover {
+    background: #1d355b; border-color: #7fb2ff;
 }
-
-.hero-title {
-    font-size: clamp(38px, 6vw, 64px);
-    font-weight: 900;
-    color: white;
-    letter-spacing: -2px;
-    margin-top: 8px;
+.stFormSubmitButton button, .st-key-make_quiz button {
+    background: linear-gradient(135deg, #3f74df, #315bb8); border-color: #5c8be8;
 }
+.stApp [data-testid="stButton"] p, .stApp [data-testid="stFormSubmitButton"] p,
+.stApp [data-testid="stLinkButton"] p { color: inherit; font-weight: 700; }
 
-.hero-title span {
-    background: linear-gradient(
-        90deg,
-        #c4b5fd,
-        #818cf8
-    );
-
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
+.stApp textarea, .stApp [data-testid="stTextInput"] input {
+    background: #0e1a30 !important; color: #f2f6ff !important;
+    -webkit-text-fill-color: #f2f6ff; caret-color: #fff;
 }
-
-.hero-tag {
-    color: #c4b5fd;
-    letter-spacing: 3px;
-    font-size: 12px;
-    margin-top: 12px;
+.stApp textarea::placeholder, .stApp input::placeholder {
+    color: #8696b8 !important; -webkit-text-fill-color: #8696b8;
 }
-
-.hero-subtitle {
-    color: #c2c9df;
-    font-size: 16px;
-    margin-top: 14px;
-    line-height: 1.8;
+[data-testid="stForm"], .st-key-lesson, [class*="st-key-result_"] {
+    background: #101c34; border: 1px solid #213659; border-radius: 16px;
 }
-
-@keyframes fadeUp {
-    from {
-        opacity: 0;
-        transform: translateY(30px);
-    }
-
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
-}
-
-
-/* Floating icons */
-
-.floating-icons {
-    display: flex;
-    justify-content: center;
-    gap: 35px;
-    padding: 12px;
-    font-size: 27px;
-}
-
-.float-item {
-    display: inline-block;
-    animation: iconFloat 2.5s ease-in-out infinite;
-}
-
-.float-item:nth-child(2) {
-    animation-delay: .4s;
-}
-
-.float-item:nth-child(3) {
-    animation-delay: .8s;
-}
-
-.float-item:nth-child(4) {
-    animation-delay: 1.2s;
-}
-
-@keyframes iconFloat {
-    0%, 100% {
-        transform: translateY(0);
-    }
-
-    50% {
-        transform: translateY(-13px);
-    }
-}
-
-
-/* Section headings */
-
-.section-heading {
-    font-size: 25px;
-    font-weight: 800;
-    color: white;
-    margin: 15px 0;
-}
-
-
-/* Feature cards */
-
-div[data-testid="stVerticalBlockBorderWrapper"] {
-    background: linear-gradient(
-        145deg,
-        rgba(35, 43, 73, .94),
-        rgba(26, 27, 54, .94)
-    );
-
-    border: 1px solid rgba(167, 139, 250, .2);
-    border-radius: 18px;
-    transition: all .35s ease;
-}
-
-div[data-testid="stVerticalBlockBorderWrapper"]:hover {
-    transform: translateY(-7px);
-    border-color: #a78bfa;
-
-    box-shadow:
-        0 15px 35px rgba(124, 58, 237, .25);
-}
-
-
-/* Question input */
-
-div[data-testid="stRadio"] label,
-div[data-testid="stRadio"] label p,
-div[data-testid="stRadio"] div[data-testid="stMarkdownContainer"] p {
-    color: #FFFFFF !important;
-}
-
-div[data-testid="stTextArea"] textarea {
-    background: #171e36;
-    color: white;
-    border: 1px solid #514477;
-    border-radius: 14px;
-}
-
-div[data-testid="stTextArea"] textarea:focus {
-    border-color: #a78bfa;
-    box-shadow: 0 0 15px rgba(167, 139, 250, .25);
-}
-
-div[data-testid="stTextArea"] textarea::placeholder {
-    color: #a5acc5;
-}
-
-
-/* Buttons */
-
-div.stButton > button,
-div.stFormSubmitButton > button,
-div.stLinkButton > a {
-
-    background: linear-gradient(
-        90deg,
-        #7c3aed,
-        #6366f1
-    );
-
-    color: white !important;
-    border: none;
-    border-radius: 12px;
-    font-weight: 700;
-    min-height: 45px;
-    transition: all .3s ease;
-}
-
-div.stButton > button:hover,
-div.stFormSubmitButton > button:hover,
-div.stLinkButton > a:hover {
-
-    transform: translateY(-3px);
-
-    box-shadow:
-        0 8px 25px rgba(124, 58, 237, .4);
-}
-
-
-/* Footer */
+[data-testid="stForm"] { padding: 24px; }
+.st-key-lesson { padding: 30px clamp(18px, 5vw, 56px); line-height: 1.8; }
+[class*="st-key-result_"] { padding: 18px; }
+[data-testid="stExpander"] summary { color: #dbe4f7; }
 
 .footer {
-    text-align: center;
-    color: #929bb8;
-    padding: 30px 10px;
-    line-height: 2;
-    font-size: 13px;
+    margin-top: 56px; padding: 32px 0 8px; border-top: 1px solid #203457;
+    display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap;
+    color: #95a5c6; font-size: 14px; line-height: 1.7;
 }
+.footer strong { color: #f5f8ff; font-size: 17px; }
+.footer .about { max-width: 460px; }
 
-
-/* Accessibility */
-
+@media (max-width: 900px) {
+    .hero { grid-template-columns: 1fr; gap: 28px; padding-top: 36px; }
+    .features { grid-template-columns: 1fr; }
+    .st-key-topics [data-testid="stHorizontalBlock"] { flex-wrap: wrap; }
+    .st-key-topics [data-testid="stColumn"] { min-width: calc(50% - 1rem); }
+}
+@media (max-width: 520px) {
+    .st-key-topics [data-testid="stColumn"] { min-width: 100%; }
+}
 @media (prefers-reduced-motion: reduce) {
-
-    *,
-    *::before,
-    *::after {
-        animation: none !important;
-        transition: none !important;
-    }
+    * { transition: none !important; }
+    html { scroll-behavior: auto; }
 }
-
 </style>
-""", unsafe_allow_html=True)
-
-
-# ==========================================
-# HERO SECTION
-# ==========================================
-
-st.html("""
-<div class="hero-section">
-
-    <div class="hero-book">📚</div>
-
-    <div class="floating-icons">
-        <span class="float-item">💡</span>
-        <span class="float-item">🎓</span>
-        <span class="float-item">🧠</span>
-        <span class="float-item">💻</span>
-    </div>
-
-    <div class="hero-title">
-        StudyBuddy <span>AI</span>
-    </div>
-
-    <div class="hero-tag">
-        ✦ YOUR PERSONAL AI LEARNING COMPANION
-    </div>
-
-    <div class="hero-subtitle">
-        Learn smarter. Understand better. Grow every day.
-        <br>
-        Turn your curiosity into knowledge.
-    </div>
-
-</div>
 """)
 
 
-# ==========================================
-# AUTOMATIC CINEMATIC SLIDER
-# ==========================================
-
-slider_html = """
-<!DOCTYPE html>
-<html>
-<head>
-
-<style>
-
-* {
-    box-sizing: border-box;
-}
-
-body {
-    margin: 0;
-    background: transparent;
-    font-family: Arial, sans-serif;
-    overflow: hidden;
-}
-
-.slider {
-    width: 100%;
-    height: 190px;
-    overflow: hidden;
-    border-radius: 22px;
-    border: 1px solid rgba(167,139,250,.35);
-    background: #171d38;
-}
-
-.slides {
-    display: flex;
-    width: 300%;
-    height: 100%;
-    animation: slideShow 15s infinite;
-}
-
-.slide {
-    width: 33.333%;
-    height: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: space-around;
-    padding: 20px 8%;
-    background: linear-gradient(120deg, #25204c, #172b50);
-}
-
-.slide:nth-child(2) {
-    background: linear-gradient(120deg, #29204e, #173a4e);
-}
-
-.slide:nth-child(3) {
-    background: linear-gradient(120deg, #1b2850, #36204d);
-}
-
-.slide-content {
-    color: white;
-}
-
-.slide-content h2 {
-    font-size: 26px;
-    margin: 0 0 12px;
-}
-
-.slide-content p {
-    color: #d0d4ed;
-    font-size: 14px;
-    line-height: 1.6;
-}
-
-.slide-icon {
-    font-size: 65px;
-    animation: iconPulse 2s ease-in-out infinite;
-}
-
-@keyframes iconPulse {
-    0%, 100% {
-        transform: scale(1);
-    }
-
-    50% {
-        transform: scale(1.12);
-    }
-}
-
-@keyframes slideShow {
-    0%, 27% {
-        transform: translateX(0);
-    }
-
-    33%, 60% {
-        transform: translateX(-33.333%);
-    }
-
-    66%, 93% {
-        transform: translateX(-66.666%);
-    }
-
-    100% {
-        transform: translateX(0);
-    }
-}
-
-@media (max-width: 600px) {
-
-    .slider {
-        height: 165px;
-    }
-
-    .slide {
-        padding: 12px;
-    }
-
-    .slide-content h2 {
-        font-size: 19px;
-    }
-
-    .slide-content p {
-        font-size: 12px;
-    }
-
-    .slide-icon {
-        font-size: 45px;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-
-    .slides {
-        animation: none;
-    }
-}
-
-</style>
-
-</head>
-
-<body>
-
-<div class="slider">
-
-    <div class="slides">
-
-        <div class="slide">
-
-            <div class="slide-content">
-
-                <h2>📖 Learn Without Limits</h2>
-
-                <p>
-                    Understand complex subjects through
-                    simple explanations and examples.
-                </p>
-
-            </div>
-
-            <div class="slide-icon">🎓</div>
-
-        </div>
-
-
-        <div class="slide">
-
-            <div class="slide-content">
-
-                <h2>🧠 Make Knowledge Visual</h2>
-
-                <p>
-                    Discover concepts using diagrams,
-                    flowcharts and visual learning.
-                </p>
-
-            </div>
-
-            <div class="slide-icon">📊</div>
-
-        </div>
-
-
-        <div class="slide">
-
-            <div class="slide-content">
-
-                <h2>🚀 Learn. Practice. Improve.</h2>
-
-                <p>
-                    Explore educational videos and strengthen
-                    your knowledge through practice.
-                </p>
-
-            </div>
-
-            <div class="slide-icon">✨</div>
-
-        </div>
-
-    </div>
-
-</div>
-
-</body>
-</html>
+# ------------------------------------------------------------------ navigation + hero
+illustration = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 320" font-family="Arial, sans-serif">
+  <text x="24" y="30" fill="#f5f8ff" font-size="16" font-weight="bold">How does encryption work?</text>
+  <path d="M180 100v30M180 180v30" stroke="#5e8fe0" stroke-width="2"/>
+  <path d="M174 123l6 8 6-8M174 203l6 8 6-8" fill="none" stroke="#5e8fe0" stroke-width="2"/>
+  <g fill="#152a4a" stroke="#39609c">
+    <rect x="80" y="52" width="200" height="48" rx="10"/>
+    <rect x="80" y="132" width="200" height="48" rx="10"/>
+    <rect x="80" y="212" width="200" height="48" rx="10"/>
+  </g>
+  <g fill="#dbe8ff" font-size="14" text-anchor="middle">
+    <text x="180" y="81">Plain message: HELLO</text>
+    <text x="180" y="161">Shift each letter by 3</text>
+    <text x="180" y="241">Secret message: KHOOR</text>
+  </g>
+  <text x="180" y="298" fill="#9fc3ff" font-size="13" text-anchor="middle">A simple example: the Caesar cipher</text>
+</svg>
 """
+image_data = base64.b64encode(illustration.encode()).decode()
 
-components.html(
-    slider_html,
-    height=200,
-    scrolling=False
-)
-
-st.write("")
-
-
-# ==========================================
-# LEARNING FEATURES
-# ==========================================
-
-st.html("""
-<div class="section-heading">
-    ✨ Explore Your Learning Experience
+st.html(f"""
+<nav class="nav" id="home">
+  <div class="logo"><span class="mark">SB</span>StudyBuddy AI</div>
+  <div class="nav-links">
+    <a href="#home" target="_self">Home</a>
+    <a href="#learn" target="_self">Learn</a>
+    <a href="#practice" target="_self">Practice</a>
+    <a href="#about" target="_self">About</a>
+  </div>
+</nav>
+<div class="hero">
+  <div>
+    <h1>Learn Smarter with StudyBuddy AI</h1>
+    <p class="sub">Your personal AI-powered learning companion.</p>
+    <p class="desc">Ask an academic question and get a clear lesson, a concept
+    flowchart and a video to keep learning. Then check your understanding with
+    a five-question quiz.</p>
+    <a class="cta" href="#learn" target="_self">Ask a question</a>
+  </div>
+  <div class="visual">
+    <img src="data:image/svg+xml;base64,{image_data}"
+         alt="Flowchart showing HELLO encrypted to KHOOR by shifting letters by 3">
+  </div>
 </div>
 """)
 
-col1, col2, col3 = st.columns(3)
 
-with col1:
-
-    with st.container(border=True):
-
-        st.subheader("📖 Learn")
-
-        st.write(
-            "Understand difficult topics through "
-            "simple explanations and examples."
-        )
-
-with col2:
-
-    with st.container(border=True):
-
-        st.subheader("📊 Visualize")
-
-        st.write(
-            "Explore academic concepts through "
-            "diagrams and flowcharts."
-        )
-
-with col3:
-
-    with st.container(border=True):
-
-        st.subheader("🎥 Explore")
-
-        st.write(
-            "Discover educational videos and "
-            "learning resources."
-        )
-
-
-st.divider()
-
-
-# ==========================================
-# POPULAR EDUCATIONAL TOPICS
-# ==========================================
-
+# ------------------------------------------------------------------ dashboard
+section("Your learning dashboard", "Three ways to understand a subject.")
 st.html("""
-<div class="section-heading">
-    🚀 Popular Topics to Explore
+<div class="features">
+  <div class="feature"><h3>Learn</h3><p>AI-powered explanations with simple examples.</p></div>
+  <div class="feature"><h3>Visualize</h3><p>Diagrams and flowcharts that show how ideas connect.</p></div>
+  <div class="feature"><h3>Practice</h3><p>Interactive quizzes and assessments with explained answers.</p></div>
 </div>
 """)
 
-if "question" not in st.session_state:
-    st.session_state.question = ""
-if "lesson_answer" not in st.session_state:
-    st.session_state.lesson_answer = None
-if "lesson_diagram" not in st.session_state:
-    st.session_state.lesson_diagram = None
-if "quiz_questions" not in st.session_state:
-    st.session_state.quiz_questions = None
-if "quiz_submitted" not in st.session_state:
-    st.session_state.quiz_submitted = False
-if "user_answers" not in st.session_state:
-    st.session_state.user_answers = {}
-if "quiz_topic" not in st.session_state:
-    st.session_state.quiz_topic = ""
-if "active_tab" not in st.session_state:
-    st.session_state.active_tab = "Learn"
 
-topics = [
-    "Python Programming",
-    "Artificial Intelligence",
-    "Machine Learning",
-    "Cryptography"
-]
-
-topic_columns = st.columns(4)
-
-for index, topic in enumerate(topics):
-
-    with topic_columns[index]:
-
-        if st.button(
-            topic,
-            key=f"topic_{index}",
-            use_container_width=True
-        ):
-
-            st.session_state.question = (
-                f"Explain {topic} in detail"
-            )
-
-            st.rerun()
+# ------------------------------------------------------------------ topics
+section("Explore topics", "Choose one to fill in your question.")
+with st.container(key="topics"):
+    topics = ["Python Programming", "Artificial Intelligence",
+              "Machine Learning", "Cryptography"]
+    for index, (column, topic) in enumerate(zip(st.columns(4), topics)):
+        column.button(topic, key=f"topic_{index}", width="stretch",
+                      on_click=select_topic, args=(topic,))
 
 
-# ==========================================
-# STUDENT QUESTION SECTION
-# ==========================================
-
-st.html("""
-<div class="section-heading">
-    💬 What Would You Like to Learn Today?
-</div>
-""")
-
+# ------------------------------------------------------------------ question
+section("Ask StudyBuddy AI", "Educational questions only.", anchor="learn")
 with st.form("learning_form"):
-
     question = st.text_area(
-        "Enter your academic question",
-        value=st.session_state.question,
-        placeholder=(
-            "Example: Explain cryptography "
-            "with real-world examples..."
-        ),
-        height=120
+        "Your academic question",
+        key="question_input",
+        placeholder="Example: Explain cryptography with real-world examples",
+        height=130,
     )
-
-    submitted = st.form_submit_button(
-        "✨ Generate My Lesson",
-        use_container_width=True
-    )
-
-
-# ==========================================
-# GENERATE EDUCATIONAL LESSON
-# ==========================================
+    submitted = st.form_submit_button("Generate My Lesson", width="stretch")
 
 if submitted:
-
     if not question.strip():
-
-        st.warning(
-            "Please enter an educational question."
-        )
-
+        st.warning("Please enter an educational question.")
     else:
+        try:
+            accepted, message = check_education_question(question)
+            if not accepted:
+                st.warning(message)
+            else:
+                with st.spinner("Preparing your lesson..."):
+                    answer = generate_with_retry(get_ai_response, question)
 
-        accepted, message = check_education_question(question)
-
-        if not accepted:
-
-            st.warning(message)
-
-        else:
-
-            try:
-
-                # Generate lesson
-
-                with st.spinner(
-                    "📚 StudyBuddy AI is preparing your lesson..."
-                ):
-
-                    st.session_state.lesson_answer = generate_with_retry(
-                        get_ai_response,
-                        question
-                    )
-
-                st.session_state.lesson_diagram = None
+                diagram = None
                 try:
-
-                    with st.spinner(
-                        "✨ Creating your flowchart..."
-                    ):
-
-                        st.session_state.lesson_diagram = generate_with_retry(
-                            get_diagram_response,
-                            question
-                        )
-
+                    with st.spinner("Creating your flowchart..."):
+                        diagram = generate_with_retry(get_diagram_response, question)
                 except Exception:
-                    pass
+                    pass  # the lesson is still useful without a diagram
 
+                st.session_state.lesson_answer = answer
+                st.session_state.lesson_diagram = diagram
                 st.session_state.question = question
-                st.session_state.quiz_questions = None
-                st.session_state.quiz_submitted = False
-                st.session_state.user_answers = {}
+                st.session_state.lesson_question = question
+                st.session_state.quiz_topic_input_box = question
+                retake_quiz()
                 st.session_state.quiz_topic = ""
-                st.rerun()
-
-            except Exception as error:
-
-                error_message = str(error)
-
-                if (
-                    "503" in error_message
-                    or "UNAVAILABLE" in error_message
-                ):
-
-                    st.warning(
-                        "🤖 Gemini is temporarily experiencing "
-                        "high demand."
-                    )
-
-                    st.info(
-                        "We tried again automatically, but the "
-                        "service is still busy. Please try again "
-                        "after a short wait."
-                    )
-
-                elif (
-                    "429" in error_message
-                    or "RESOURCE_EXHAUSTED" in error_message
-                ):
-
-                    st.warning(
-                        "Gemini API usage limit reached. "
-                        "Please check your API quota."
-                    )
-
-                else:
-
-                    st.error(
-                        "Unable to generate your lesson."
-                    )
-
-                    st.info(
-                        "Please check your API configuration."
-                    )
-
-                with st.expander("Technical error details"):
-                    st.code(error_message)
+                st.success("Your lesson is ready.")
+        except Exception as error:
+            details = str(error)
+            if is_busy_error(details):
+                st.warning("Gemini is experiencing high demand. We retried "
+                           "automatically; please try again shortly.")
+            elif is_quota_error(details):
+                st.warning("Gemini API usage limit reached. Please check your API quota.")
+            else:
+                st.error("Unable to generate your lesson. Please check your API configuration.")
+            with st.expander("Technical error details"):
+                st.code(details)
 
 
-# Display lesson if present in session state
+# ------------------------------------------------------------------ results
 if st.session_state.lesson_answer:
-
-    st.success("Your lesson is ready!")
-
-    st.divider()
-
-    st.subheader("📖 Your Learning Lesson")
-
-    with st.container(border=True):
+    section("Your lesson", "Read through it, then explore the flowchart and videos.")
+    with st.container(key="lesson"):
         st.markdown(st.session_state.lesson_answer)
 
-    st.divider()
-
-    st.subheader(
-        "📊 Visual Learning - Topic Flowchart"
-    )
-
+    section("Concept flowchart", "How the main ideas connect.")
     if st.session_state.lesson_diagram:
-        show_flowchart(
-            "Concept Flowchart",
-            st.session_state.lesson_diagram
-        )
+        try:
+            show_flowchart("Concept Flowchart", st.session_state.lesson_diagram)
+        except Exception:
+            st.info("The flowchart could not be displayed. Try generating the lesson again.")
     else:
         st.info("No flowchart was generated.")
 
-    st.divider()
-
-    st.subheader("🎥 Continue Learning")
-
+    section("Recommended videos", "Continue learning on YouTube.")
     try:
-        youtube_link = get_youtube_link(st.session_state.question)
+        youtube_link = get_youtube_link(st.session_state.lesson_question)
         if youtube_link:
-            st.link_button(
-                "▶ Watch Educational Videos",
-                youtube_link,
-                use_container_width=True
-            )
+            st.link_button("Watch educational videos", youtube_link, width="stretch")
         else:
             st.info("No video recommendations available.")
     except Exception:
         st.info("Video recommendations are temporarily unavailable.")
 
 
-# ==========================================
-# PRACTICE QUIZ SECTION (Independent)
-# ==========================================
-
-st.divider()
-
-st.subheader("🧠 Practice Quiz")
-
+# ------------------------------------------------------------------ quiz
+section("Practice quiz", "Five questions, with an explanation for every answer.",
+        anchor="practice")
 quiz_topic_input = st.text_input(
-    "Enter a topic for your practice quiz",
-    value=st.session_state.get("quiz_topic_input", st.session_state.question),
-    placeholder="Example: Python Programming, Quantum Physics...",
-    key="quiz_topic_input_box"
+    "Quiz topic",
+    key="quiz_topic_input_box",
+    placeholder="Example: Python Programming, Quantum Physics",
 )
 
-if st.button("✨ Generate Practice Quiz", use_container_width=True):
+if st.button("Generate Practice Quiz", key="make_quiz", width="stretch"):
     if not quiz_topic_input.strip():
         st.warning("Please enter a topic for the quiz.")
     else:
         try:
-            with st.spinner("🧠 Generating your 5-question practice quiz..."):
-                st.session_state.quiz_questions = generate_with_retry(
-                    get_quiz_questions,
-                    quiz_topic_input
-                )
-                st.session_state.quiz_submitted = False
-                st.session_state.user_answers = {}
+            # Apply the same educational-only filter to quiz topics
+            accepted, message = check_education_question(quiz_topic_input)
+            if not accepted:
+                st.warning(message)
+            else:
+                with st.spinner("Writing your five questions..."):
+                    questions = generate_with_retry(get_quiz_questions, quiz_topic_input)
+                retake_quiz()
+                st.session_state.quiz_questions = questions
                 st.session_state.quiz_topic = quiz_topic_input
-            st.success("Quiz generated successfully!")
-            st.rerun()
-        except Exception as e:
-            st.warning("Could not generate quiz at this moment. Please check your API quota or try again.")
+        except Exception as error:
+            details = str(error)
+            if is_quota_error(details):
+                st.warning("Gemini API usage limit reached. Please check your API quota.")
+            elif is_busy_error(details):
+                st.warning("Gemini is busy right now. Please try again shortly.")
+            else:
+                st.warning("Could not generate the quiz. Please try again.")
 
 if st.session_state.quiz_questions:
-    st.markdown(f"### 📝 Quiz on: *{st.session_state.quiz_topic}*")
-    
-    with st.form("practice_quiz_form"):
-        for q_idx, q_item in enumerate(st.session_state.quiz_questions):
-            st.markdown(f"**Question {q_idx + 1}: {q_item['question']}**")
-            default_choice = st.session_state.user_answers.get(q_idx, q_item['options'][0])
-            user_choice = st.radio(
-                f"Select answer for question {q_idx + 1}",
-                options=q_item['options'],
-                index=q_item['options'].index(default_choice) if default_choice in q_item['options'] else 0,
-                key=f"q_radio_{q_idx}"
-            )
-            st.session_state.user_answers[q_idx] = user_choice
-            st.write("")
+    quiz = st.session_state.quiz_questions
+    st.subheader(f"Quiz on: {st.session_state.quiz_topic}")
 
-        quiz_submitted_btn = st.form_submit_button("📝 Submit Quiz Answers", use_container_width=True)
-        if quiz_submitted_btn:
+    with st.form("practice_quiz_form"):
+        for q_idx, item in enumerate(quiz):
+            st.markdown(f"**{q_idx + 1}. {item['question']}**")
+            choice = st.radio(
+                f"Answer for question {q_idx + 1}",
+                options=item["options"],
+                key=f"q_radio_{q_idx}",
+                label_visibility="collapsed",
+            )
+            st.session_state.user_answers[q_idx] = choice
+        if st.form_submit_button("Submit Quiz Answers", width="stretch"):
             st.session_state.quiz_submitted = True
 
     if st.session_state.quiz_submitted:
-        score = 0
-        total = len(st.session_state.quiz_questions)
-        for q_idx, q_item in enumerate(st.session_state.quiz_questions):
-            ans = st.session_state.user_answers.get(q_idx)
-            if ans == q_item['correct_answer']:
-                score += 1
+        answers = st.session_state.user_answers
+        score = sum(answers.get(i) == q["correct_answer"] for i, q in enumerate(quiz))
+        st.html(f'<div class="section score"><h2>Your score: {score} / {len(quiz)}</h2>'
+                '<p>Review each answer below.</p></div>')
+        st.progress(score / len(quiz))
 
-        st.divider()
-        st.markdown(f"### 🏆 Quiz Results: {score} / {total} Correct")
-
-        for q_idx, q_item in enumerate(st.session_state.quiz_questions):
-            ans = st.session_state.user_answers.get(q_idx)
-            is_correct = (ans == q_item['correct_answer'])
-            with st.container(border=True):
-                st.markdown(f"**Q{q_idx + 1}: {q_item['question']}**")
-                if is_correct:
-                    st.success(f"Your answer: **{ans}** (Correct!)")
+        for q_idx, item in enumerate(quiz):
+            answer = answers.get(q_idx)
+            with st.container(key=f"result_{q_idx}"):
+                st.markdown(f"**{q_idx + 1}. {item['question']}**")
+                if answer == item["correct_answer"]:
+                    st.success(f"Correct. Your answer: **{answer}**")
                 else:
-                    st.error(f"Your answer: **{ans}** | Correct answer: **{q_item['correct_answer']}**")
-                st.info(f"💡 **Explanation:** {q_item['explanation']}")
+                    st.error(f"Incorrect. Your answer: **{answer}**  \n"
+                             f"Correct answer: **{item['correct_answer']}**")
+                st.info(f"**Explanation:** {item['explanation']}")
 
-        if st.button("🔄 Retake Quiz", use_container_width=True):
-            st.session_state.quiz_questions = None
-            st.session_state.quiz_submitted = False
-            st.session_state.user_answers = {}
-            st.rerun()
+        st.button("Retake Quiz", key="retake", width="stretch", on_click=retake_quiz)
 
 
-# ==========================================
-# FOOTER
-# ==========================================
-
-st.divider()
-
+# ------------------------------------------------------------------ footer
 st.html("""
-<div class="footer">
-
-    📚 StudyBuddy AI
-
-    <br>
-
-    Learn • Visualize • Explore • Improve
-
-    <br>
-
-    Designed for curious minds ✨
-
-</div>
+<footer class="footer" id="about">
+  <div><strong>StudyBuddy AI</strong><br>Learn. Visualize. Practice. Improve.</div>
+  <div class="about">StudyBuddy AI helps students understand academic topics through
+  explanations, flowcharts and quizzes. AI can make mistakes, so check important
+  facts against your course material.</div>
+</footer>
 """)
